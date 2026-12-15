@@ -1,0 +1,26 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body {
+  background: radial-gradient(900px 500px at 80% -10%, rgba(34, 224, 122, 0.14), transparent 60%),
+    radial-gradient(700px 500px at -10% 10%, rgba(59, 130, 246, 0.16), transparent 55%), #070b14;
+  color: #eef4ff;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  min-height: 100vh;
+}
+
+input, select, textarea {
+  background: #0d1526;
+  border: 1px solid #1e2c4a;
+  border-radius: 0.65rem;
+  padding: 0.55rem 0.7rem;
+  width: 100%;
+  color: #eef4ff;
+  font-size: 0.95rem;
+}
+input:focus, select:focus, textarea:focus {
+  outline: 2px solid rgba(34, 224, 122, 0.55);
+  border-color: #22e07a;
+}
+label { font-size: 0.8rem; color: #9db1d1; font-weight: 600; display: block; margin-bottom: 0.25rem; }
