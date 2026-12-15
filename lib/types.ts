@@ -67,6 +67,12 @@ export interface Oferta {
   classificacaoIncerta: boolean;
   status: StatusOferta;
   prioridade: boolean;
+  /**
+   * Motivo de suspeita detectado na origem (ex.: preço muito baixo na
+   * Lomadee). Oferta suspeita nunca auto-aprova: fica na fila para o dono
+   * conferir e aprovar manualmente se estiver certa.
+   */
+  suspeito?: string;
   exemplo?: boolean;
   criadaEm: string;
 }
@@ -101,6 +107,8 @@ export interface AutomacaoConfig {
   /** Aprova sozinho ofertas do radar que passarem nas regras abaixo. */
   autoAprovar: boolean;
   descontoMinAuto: number; // %
+  /** Abaixo disso nunca auto-aprova (preço provavelmente lido errado). 0 = sem mínimo. */
+  precoMinAuto: number;
   precoMaxAuto: number | null;
   marketplacesAuto: Marketplace[]; // vazio = todos com link de afiliado válido
   radarShopee: boolean;
@@ -123,6 +131,7 @@ export interface Configuracoes {
 export const AUTOMACAO_PADRAO: AutomacaoConfig = {
   autoAprovar: false,
   descontoMinAuto: 20,
+  precoMinAuto: 20,
   precoMaxAuto: null,
   marketplacesAuto: [],
   radarShopee: true,

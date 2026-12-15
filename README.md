@@ -1,4 +1,4 @@
-# OfertaFlux — Etapa 3.2: radar Lomadee automático 24h + trava de preço suspeito
+# OfertaFlux — Etapa 3.3: radar Lomadee 24h + travas de preço mínimo, fora de nicho e título genérico
 
 Painel de ofertas de afiliado para grupos e canais, com **filtro por nicho por grupo**
 (sem nicho fixo), fila de aprovação, links/cupons, agenda de envios, comissões e,
@@ -37,6 +37,18 @@ link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
     preço antigo descartado e a oferta marcada como suspeita, sem "% OFF"
     inventado. Ofertas já agendadas antes da trava não são desfeitas pelo
     código: pause o despachante no cron-job.org se precisar segurar envios.
+  - **Travas da Etapa 3.3** (segundo bug real: livro "Tênis" de R$ 1,70 por
+    R$ 1,53 postado sozinho): **preço mínimo de auto-aprovação** configurável
+    na aba Automação (padrão R$ 20; 0 = sem mínimo) — abaixo dele nenhuma
+    fonte automática aprova, nem na reavaliação da fila, com motivo resumido
+    no radar. O parser Lomadee marca **"preço muito baixo — conferir"**
+    quando atual/antigo ficam abaixo de R$ 10 (reais inteiros provavelmente
+    lidos como centavos) **sem adivinhar** multiplicando por 100: a oferta
+    espera na fila para conferência manual. **Livro/ebook/revista/curso**
+    (palavra inteira, sem acento, no título ou na categoria) nem entram na
+    fila automática da Lomadee e são contados no resumo do radar. **Título
+    com menos de 3 palavras** ("título genérico — conferir") também não
+    auto-aprova.
   - **Reavaliação da fila (Etapa 3.1)**: a cada rodada o radar reavalia
     também as ofertas que já estavam na fila com link válido contra as
     regras atuais — baixar o desconto mínimo (ex.: 20 → 10) ou ligar a
@@ -45,8 +57,9 @@ link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
     resume os motivos de quem continua na fila (ex.: "12 oferta(s) abaixo
     do desconto mínimo de 10%"). Envios aprovados na mesma rodada são
     escalonados pelo intervalo da agenda.
-  - **Auto-aprovação configurável**: ligada/desligada, desconto mínimo, preço máximo e
-    lojas permitidas — e **só para oferta com seu link de afiliado válido**.
+  - **Auto-aprovação configurável**: ligada/desligada, desconto mínimo, preço mínimo
+    (padrão R$ 20), preço máximo e lojas permitidas — e **só para oferta com
+    seu link de afiliado válido**.
   - **Despachante** (`/api/cron/despachar`): envia ao Telegram os envios vencidos,
     respeitando intervalo e pausa noturna, e marca enviado/erro no Supabase.
   - **Nuvem**: grupos, ofertas, envios, config e execuções no Supabase (REST, service

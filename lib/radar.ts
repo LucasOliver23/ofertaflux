@@ -100,15 +100,23 @@ async function buscarLomadee(termos: string[], avisos: string[]): Promise<Candid
     return [];
   }
   const candidatas: CandidataLomadee[] = [];
+  let bloqueadasForaNicho = 0;
   for (const termo of termos.slice(0, MAX_TERMOS_LOMADEE)) {
     try {
-      candidatas.push(...(await buscarProdutosLomadee(termo, 10)));
+      const resultado = await buscarProdutosLomadee(termo, 10);
+      candidatas.push(...resultado.candidatas);
+      bloqueadasForaNicho += resultado.bloqueadasForaNicho;
     } catch (e) {
       const status = e instanceof LomadeeErro ? e.status : 0;
       avisos.push(`Lomadee "${termo}": ${e instanceof Error ? e.message : avisoLomadee(status)}`);
       // Chave inválida/sem escopo/limite: insistir nos outros termos só piora.
       if (status === 401 || status === 403 || status === 429) break;
     }
+  }
+  if (bloqueadasForaNicho > 0) {
+    avisos.push(
+      `Lomadee: ${bloqueadasForaNicho} produto(s) fora de nicho (livro/ebook/revista/curso) não entraram na fila.`,
+    );
   }
   return candidatas;
 }
@@ -135,7 +143,7 @@ async function converterLomadee(candidatas: CandidataLomadee[], avisos: string[]
         : "Link de afiliado gerado pela Lomadee.";
       // Preserva o aviso de preço suspeito do parser: converter o link não
       // torna o preço confiável.
-      candidata.oferta.conversaoNota = candidata.oferta.conversaoNota.includes("suspeito")
+      candidata.oferta.conversaoNota = candidata.oferta.suspeito
         ? `${candidata.oferta.conversaoNota} ${notaLink}`
         : notaLink;
       convertidas.push(candidata.oferta);

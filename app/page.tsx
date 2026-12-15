@@ -969,6 +969,10 @@ function Automacao({ estado, atualizar, setAviso, conexoes }: Props) {
           <div><label>Desconto mínimo para auto-aprovar (%)</label>
             <input inputMode="numeric" value={auto.descontoMinAuto}
               onChange={(e) => mudarAuto({ descontoMinAuto: Math.max(0, parseNumero(e.target.value) || 0) })} /></div>
+          <div><label>Preço mínimo para auto-aprovar (R$)</label>
+            <input inputMode="decimal" value={auto.precoMinAuto ?? 20} placeholder="20"
+              onChange={(e) => mudarAuto({ precoMinAuto: Math.max(0, parseNumero(e.target.value) || 0) })} />
+            <p className="mt-1 text-xs text-suave">Abaixo disso nunca aprova sozinho (preço provavelmente lido errado). 0 = sem mínimo.</p></div>
           <div><label>Preço máximo para auto-aprovar (R$, vazio = sem limite)</label>
             <input inputMode="decimal" value={auto.precoMaxAuto ?? ""}
               onChange={(e) => mudarAuto({ precoMaxAuto: parseNumero(e.target.value) })} /></div>

@@ -23,10 +23,17 @@ export const CONFIG_PADRAO: Configuracoes = {
 };
 
 export function normalizarConfig(config: Partial<Configuracoes> | null | undefined): Configuracoes {
+  const automacao = { ...AUTOMACAO_PADRAO, ...((config || {}).automacao || {}) };
+  // Config antiga (antes da Etapa 3.3) não tem precoMinAuto: o padrão de
+  // R$ 20 entra pelo AUTOMACAO_PADRAO. Valor inválido volta ao padrão;
+  // 0 é escolha válida do dono (sem mínimo).
+  if (typeof automacao.precoMinAuto !== "number" || !Number.isFinite(automacao.precoMinAuto) || automacao.precoMinAuto < 0) {
+    automacao.precoMinAuto = AUTOMACAO_PADRAO.precoMinAuto;
+  }
   return {
     ...CONFIG_PADRAO,
     ...(config || {}),
-    automacao: { ...AUTOMACAO_PADRAO, ...((config || {}).automacao || {}) },
+    automacao,
   };
 }
 

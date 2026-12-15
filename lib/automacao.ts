@@ -2,7 +2,7 @@
 // (Shopee productOfferV2 e busca pública do Mercado Livre) e autenticação
 // do cron. Sem rede aqui — quem chama as APIs é lib/radar.ts.
 
-import { classificarPorTitulo, descontoPercentual, ehLinkAfiliadoLomadee, ehLinkAfiliadoMercadoLivre, horariosDeEnvio, montarMensagem, rotear } from "./regras";
+import { classificarPorTitulo, descontoPercentual, ehLinkAfiliadoLomadee, ehLinkAfiliadoMercadoLivre, formatarReais, horariosDeEnvio, montarMensagem, normalizar, rotear } from "./regras";
 import type { AutomacaoConfig, Configuracoes, Envio, Grupo, Nicho, Oferta } from "./types";
 
 /** Chave estável para não repetir a mesma oferta: marketplace + id/link normalizado. */
@@ -57,6 +57,19 @@ export function descontoSuspeito(oferta: Pick<Oferta, "precoAntigo" | "precoNovo
   return descontoPercentual(oferta.precoAntigo, oferta.precoNovo) > DESCONTO_MAXIMO_CONFIAVEL;
 }
 
+/** Preço mínimo padrão de auto-aprovação quando a config antiga não tem o campo. */
+export const PRECO_MINIMO_AUTO_PADRAO = 20;
+
+/**
+ * Título com menos de 3 palavras é genérico demais para postar sozinho
+ * (ex. real 2026-12-15: livro postado só como "Tênis"). Fica na fila para
+ * o dono conferir o que o produto realmente é.
+ */
+export function tituloGenerico(titulo: string): boolean {
+  const palavras = titulo.split(/\s+/).filter((p) => /[\p{L}\p{N}]/u.test(p));
+  return palavras.length < 3;
+}
+
 /** Auto-aprovação: só com link de afiliado válido e dentro das regras do dono. */
 export function avaliarAutoAprovacao(oferta: Oferta, automacao: AutomacaoConfig): ResultadoAuto {
   const motivos: string[] = [];
@@ -76,9 +89,22 @@ export function avaliarAutoAprovacao(oferta: Oferta, automacao: AutomacaoConfig)
     motivos.push(`desconto suspeito de ${desc}% — conferir preço antes de enviar`);
   }
   if (desc < automacao.descontoMinAuto) motivos.push(`desconto de ${desc}% abaixo do mínimo automático de ${automacao.descontoMinAuto}%`);
+  // Preço mínimo (Etapa 3.3): abaixo disso o preço quase sempre foi lido
+  // errado (reais inteiros divididos por 100 — ex. real 2026-12-15: livro
+  // "Tênis" de R$ 1,70 por R$ 1,53). Vale para toda fonte automática, na
+  // oferta nova e na reavaliação da fila. Config antiga sem o campo usa o
+  // padrão; 0 desliga a trava por escolha do dono.
+  const precoMinAuto = automacao.precoMinAuto ?? PRECO_MINIMO_AUTO_PADRAO;
+  if (precoMinAuto > 0 && oferta.precoNovo < precoMinAuto) {
+    motivos.push(
+      `preço de ${formatarReais(oferta.precoNovo)} abaixo do mínimo automático de ${formatarReais(precoMinAuto)} — conferir preço`,
+    );
+  }
   if (automacao.precoMaxAuto !== null && oferta.precoNovo > automacao.precoMaxAuto) {
     motivos.push("preço acima do máximo automático");
   }
+  if (oferta.suspeito) motivos.push(oferta.suspeito);
+  if (tituloGenerico(oferta.titulo)) motivos.push("título genérico — conferir o produto antes de enviar");
   if (oferta.classificacaoIncerta && oferta.nichos.length === 0) motivos.push("categoria não identificada");
   return { aprova: motivos.length === 0, motivos };
 }
@@ -113,10 +139,10 @@ export function ordenarPorDesconto<T>(itens: T[], ofertaDe: (item: T) => Oferta)
   return [...itens].sort((a, b) => {
     const oa = ofertaDe(a);
     const ob = ofertaDe(b);
-    // Desconto suspeito (>70%) vai para o fim: não gasta conversão nem
-    // agenda antes das ofertas confiáveis.
-    const da = descontoSuspeito(oa) ? -1 : descontoPercentual(oa.precoAntigo, oa.precoNovo);
-    const db = descontoSuspeito(ob) ? -1 : descontoPercentual(ob.precoAntigo, ob.precoNovo);
+    // Suspeita (desconto >70% ou preço marcado na origem) vai para o fim:
+    // não gasta conversão nem agenda antes das ofertas confiáveis.
+    const da = descontoSuspeito(oa) || oa.suspeito ? -1 : descontoPercentual(oa.precoAntigo, oa.precoNovo);
+    const db = descontoSuspeito(ob) || ob.suspeito ? -1 : descontoPercentual(ob.precoAntigo, ob.precoNovo);
     if (db !== da) return db - da;
     return oa.precoNovo - ob.precoNovo;
   });
@@ -134,6 +160,12 @@ export function motivoResumido(motivo: string, automacao: AutomacaoConfig): stri
   if (motivo.startsWith("sem link de afiliado")) return "sem link de afiliado válido";
   if (motivo.includes("fora da auto-aprovação")) return "marketplace fora da auto-aprovação";
   if (motivo.startsWith("preço acima")) return "acima do preço máximo automático";
+  if (motivo.includes("abaixo do mínimo automático")) {
+    return `abaixo do preço mínimo automático de ${formatarReais(automacao.precoMinAuto ?? PRECO_MINIMO_AUTO_PADRAO)}`;
+  }
+  if (motivo.startsWith("preço muito baixo")) return "com preço muito baixo — conferir preço";
+  if (motivo.startsWith("preço suspeito")) return "com preço suspeito — conferir preço";
+  if (motivo.startsWith("título genérico")) return "com título genérico — conferir o produto";
   return motivo;
 }
 
@@ -324,10 +356,19 @@ function precoCentavos(valor: unknown): number | null {
  * Regra: só aceita par (atual, antigo) da MESMA fonte e com desconto
  * plausível (<=70%). Sem par coerente, usa o primeiro atual encontrado e
  * descarta o antigo — sem preço antigo não há "% OFF" inventado e a oferta
- * não auto-aprova por desconto fantasma. `suspeito` marca o descarte para a
- * nota da oferta avisar o dono.
+ * não auto-aprova por desconto fantasma. `suspeito` traz o motivo para a
+ * oferta ficar na fila e a nota avisar o dono.
+ *
+ * Preço muito baixo (Etapa 3.3): atual (e antigo, quando há) abaixo de
+ * R$ 10 com valor x100 plausível sugere reais inteiros mal rotulados como
+ * centavos (ex. real 2026-12-15: 170/153 viraram R$ 1,70/R$ 1,53). NÃO
+ * adivinhamos multiplicando por 100 — pode ser item barato de verdade ou
+ * outro campo errado. Marcamos "preço muito baixo — conferir" e a oferta
+ * espera na fila, sem auto-aprovar.
  */
-function precosLomadee(produto: any): { atual: number | null; antigo: number | null; suspeito: boolean } {
+export const PRECO_MUITO_BAIXO_LOMADEE = 10;
+
+function precosLomadee(produto: any): { atual: number | null; antigo: number | null; suspeito: string } {
   const fontes: any[] = [];
   const pricing = produto?.pricing ?? produto?.price ?? produto?.prices;
   if (Array.isArray(pricing)) fontes.push(...pricing);
@@ -356,12 +397,27 @@ function precosLomadee(produto: any): { atual: number | null; antigo: number | n
     if (atual !== null && primeiroAtual === null) primeiroAtual = atual;
     if (atual !== null && antigo !== null && antigo > atual) {
       if (descontoPercentual(antigo, atual) <= DESCONTO_MAXIMO_CONFIAVEL) {
-        return { atual, antigo, suspeito: false };
+        return { atual, antigo, suspeito: motivoPrecoMuitoBaixo(atual, antigo) };
       }
       viuParSuspeito = true; // par da mesma fonte, mas desconto absurdo
     }
   }
-  return { atual: primeiroAtual, antigo: null, suspeito: viuParSuspeito };
+  return {
+    atual: primeiroAtual,
+    antigo: null,
+    suspeito: viuParSuspeito
+      ? "preço suspeito — conferir preço na loja antes de enviar"
+      : motivoPrecoMuitoBaixo(primeiroAtual, null),
+  };
+}
+
+/** "" quando o preço é plausível; motivo de suspeita quando é baixo demais. */
+function motivoPrecoMuitoBaixo(atual: number | null, antigo: number | null): string {
+  if (atual === null || atual >= PRECO_MUITO_BAIXO_LOMADEE) return "";
+  if (antigo !== null && antigo >= PRECO_MUITO_BAIXO_LOMADEE) return "";
+  // x100 plausível (>= R$ 10) reforça a hipótese de reais lidos como centavos.
+  if (atual * 100 < PRECO_MUITO_BAIXO_LOMADEE) return "";
+  return "preço muito baixo — conferir preço na loja antes de enviar";
 }
 
 function imagemLomadee(produto: any): string {
@@ -389,15 +445,62 @@ function nomeLojaLomadee(produto: any): string {
 }
 
 /**
+ * Categorias fora do nicho de achadinhos (Etapa 3.3): livro/ebook/revista/
+ * curso não entram na fila automática da Lomadee — ex. real 2026-12-15, a
+ * busca "tênis" trouxe o livro "Tênis" da Senac. Comparação por palavra
+ * inteira, sem acento: "curso" bloqueia, mas "recursos"/"concurso" não.
+ */
+const PALAVRAS_FORA_DE_NICHO = new Set([
+  "livro", "livros", "ebook", "ebooks", "revista", "revistas", "curso", "cursos",
+]);
+
+export function foraDeNichoLomadee(textos: string[]): boolean {
+  for (const t of textos) {
+    const norm = normalizar(t);
+    if (norm.includes("e-book") || norm.includes("e book")) return true;
+    for (const palavra of norm.split(/[^a-z0-9]+/)) {
+      if (PALAVRAS_FORA_DE_NICHO.has(palavra)) return true;
+    }
+  }
+  return false;
+}
+
+function categoriasLomadee(produto: any): string[] {
+  const textos: string[] = [];
+  const coletar = (v: unknown) => {
+    if (typeof v === "string") textos.push(v);
+    else if (Array.isArray(v)) v.forEach(coletar);
+    else if (v && typeof v === "object") {
+      const o = v as any;
+      coletar(o.name ?? o.title ?? o.label ?? o.category ?? o.slug);
+    }
+  };
+  coletar(produto?.category);
+  coletar(produto?.categories);
+  coletar(produto?.categoryName);
+  coletar(produto?.department);
+  coletar(produto?.departamento);
+  coletar(produto?.categoria);
+  return textos;
+}
+
+export interface ParseLomadee {
+  candidatas: CandidataLomadee[];
+  /** Produtos barrados por categoria fora de nicho (livro/curso/etc.). */
+  bloqueadasForaNicho: number;
+}
+
+/**
  * Parser defensivo do GET /affiliate/products da Lomadee.
  * Só entra produto disponível, com título, URL https, organizationId e preço > 0.
  * A oferta nasce SEM link de afiliado: quem converte é o encurtador oficial
  * (POST /affiliate/shortener/url), chamado depois do filtro/dedupe no radar.
  */
-export function parseLomadeeProdutos(dados: unknown): CandidataLomadee[] {
+export function parseLomadeeProdutosDetalhado(dados: unknown): ParseLomadee {
   const lista = Array.isArray(dados) ? dados : (dados as any)?.data;
-  if (!Array.isArray(lista)) return [];
+  if (!Array.isArray(lista)) return { candidatas: [], bloqueadasForaNicho: 0 };
   const candidatas: CandidataLomadee[] = [];
+  let bloqueadasForaNicho = 0;
   for (const produto of lista) {
     if (!produto || typeof produto !== "object") continue;
     if (produto.isAvailable === false || produto.available === false || produto.inStock === false) continue;
@@ -406,6 +509,10 @@ export function parseLomadeeProdutos(dados: unknown): CandidataLomadee[] {
     const organizationId = texto(produto.organizationId ?? produto.organization?.id ?? produto.storeId);
     const { atual, antigo, suspeito } = precosLomadee(produto);
     if (!titulo || !/^https:\/\//i.test(url) || !organizationId || atual === null) continue;
+    if (foraDeNichoLomadee([titulo, ...categoriasLomadee(produto)])) {
+      bloqueadasForaNicho++;
+      continue;
+    }
     const loja = nomeLojaLomadee(produto);
     const idProduto = texto(produto.id ?? produto.productId ?? produto.sku);
     candidatas.push({
@@ -420,8 +527,9 @@ export function parseLomadeeProdutos(dados: unknown): CandidataLomadee[] {
         linkOriginal: url,
         linkAfiliado: "",
         conversao: "pendente",
+        suspeito: suspeito || undefined,
         conversaoNota: suspeito
-          ? "Preço suspeito na Lomadee (desconto acima de 70% descartado) — conferir preço na loja antes de enviar."
+          ? `Preço suspeito na Lomadee: ${suspeito}.`
           : loja
             ? `Produto da loja ${loja} via Lomadee; aguardando link curto de afiliado.`
             : "Produto via Lomadee; aguardando link curto de afiliado.",
@@ -429,7 +537,11 @@ export function parseLomadeeProdutos(dados: unknown): CandidataLomadee[] {
       }),
     });
   }
-  return candidatas;
+  return { candidatas, bloqueadasForaNicho };
+}
+
+export function parseLomadeeProdutos(dados: unknown): CandidataLomadee[] {
+  return parseLomadeeProdutosDetalhado(dados).candidatas;
 }
 
 /**

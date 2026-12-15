@@ -2,7 +2,7 @@
 // Auth por header x-api-key com a chave do dono em LOMADEE_API_KEY.
 // Sem a chave, nada é inventado: o radar registra o aviso e segue.
 
-import { parseLomadeeProdutos, parseLomadeeShortener, type CandidataLomadee } from "./automacao";
+import { parseLomadeeProdutosDetalhado, parseLomadeeShortener, type ParseLomadee } from "./automacao";
 
 const BASE = "https://api.lomadee.com.br";
 
@@ -48,14 +48,14 @@ async function chamar(caminho: string, init?: RequestInit): Promise<unknown> {
 }
 
 /** Busca produtos disponíveis por termo (escopo products:read, 10 req/min). */
-export async function buscarProdutosLomadee(termo: string, limite = 10): Promise<CandidataLomadee[]> {
+export async function buscarProdutosLomadee(termo: string, limite = 10): Promise<ParseLomadee> {
   const params = new URLSearchParams({
     search: termo,
     limit: String(Math.min(Math.max(limite, 1), 100)),
     isAvailable: "true",
   });
   const dados = await chamar(`/affiliate/products?${params.toString()}`);
-  return parseLomadeeProdutos(dados);
+  return parseLomadeeProdutosDetalhado(dados);
 }
 
 /**

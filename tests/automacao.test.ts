@@ -4,8 +4,10 @@ import {
   avisosMotivosFila,
   chaveDedupe,
   filtrarNovas,
+  foraDeNichoLomadee,
   ordenarPorDesconto,
   parseLomadeeProdutos,
+  parseLomadeeProdutosDetalhado,
   parseLomadeeShortener,
   parseMercadoLivreBusca,
   parseShopeeProductOffer,
@@ -379,5 +381,110 @@ describe("Etapa 3.2: trava de preço/desconto suspeito", () => {
       { oferta: lomadee({ id: "boa", precoAntigo: 500, precoNovo: 250 }) },
     ];
     expect(ordenarPorDesconto(candidatas, (c) => c.oferta).map((c) => c.oferta.id)).toEqual(["boa", "suspeita"]);
+  });
+});
+
+describe("Etapa 3.3: preço mínimo, preço muito baixo, fora de nicho e título genérico", () => {
+  const lomadee = (parcial: Partial<Oferta> = {}) =>
+    oferta({
+      marketplace: "Lomadee",
+      linkOriginal: "https://loja.exemplo/produto/p/1",
+      linkAfiliado: "https://lmdee.link/abc123",
+      conversao: "convertido",
+      ...parcial,
+    });
+  const auto10 = { ...config.automacao, descontoMinAuto: 10 };
+
+  it("padrão do preço mínimo automático é R$ 20", () => {
+    expect(AUTOMACAO_PADRAO.precoMinAuto).toBe(20);
+  });
+
+  it('bug real 2: livro "Tênis" de R$ 1,70 por R$ 1,53 NÃO auto-aprova nem na reavaliação', () => {
+    const livro = lomadee({ titulo: "Tênis", precoAntigo: 1.7, precoNovo: 1.53, nichos: ["Moda"] });
+    const r = avaliarAutoAprovacao(livro, auto10);
+    expect(r.aprova).toBe(false);
+    expect(r.motivos.join(" ")).toContain("abaixo do mínimo automático");
+    expect(r.motivos.join(" ")).toContain("título genérico");
+    const reav = reavaliarFilaExistente([livro], [grupo], { ...config, automacao: auto10 });
+    expect(reav.aprovadas).toHaveLength(0);
+    const avisos = avisosMotivosFila(reav.motivos);
+    expect(avisos.join(" ")).toMatch(/Fila: 1 oferta\(s\) abaixo do preço mínimo automático de R\$\s?20,00\./);
+    expect(avisos).toContain("Fila: 1 oferta(s) com título genérico — conferir o produto.");
+  });
+
+  it("preço mínimo é configurável: R$ 15 segura no padrão, aprova com mínimo 10 ou 0", () => {
+    const barata = lomadee({ titulo: "Fone Bluetooth Sem Fio", precoAntigo: 30, precoNovo: 15 });
+    expect(avaliarAutoAprovacao(barata, auto10).aprova).toBe(false);
+    expect(avaliarAutoAprovacao(barata, { ...auto10, precoMinAuto: 10 }).aprova).toBe(true);
+    expect(avaliarAutoAprovacao(barata, { ...auto10, precoMinAuto: 0 }).aprova).toBe(true);
+    // Exatamente no mínimo aprova; acima do mínimo com desconto bom aprova.
+    expect(avaliarAutoAprovacao(lomadee({ titulo: "Fone Bluetooth Sem Fio", precoAntigo: 40, precoNovo: 20 }), auto10).aprova).toBe(true);
+  });
+
+  it("parser Lomadee marca preço muito baixo (170/153) sem adivinhar x100 e segura na fila", () => {
+    const candidatas = parseLomadeeProdutos({
+      data: [{
+        id: "lv1", name: "Produto Exemplo Teste", isAvailable: true,
+        url: "https://loja.exemplo/produto/p/9", organizationId: "org-1",
+        pricing: [{ originalPrice: 170, currentPrice: 153 }],
+      }],
+    });
+    expect(candidatas).toHaveLength(1);
+    expect(candidatas[0].oferta.precoNovo).toBe(1.53); // não vira 153 sozinho
+    expect(candidatas[0].oferta.precoAntigo).toBe(1.7);
+    expect(candidatas[0].oferta.suspeito).toContain("preço muito baixo");
+    expect(candidatas[0].oferta.conversaoNota).toContain("preço muito baixo");
+    // Mesmo com preço mínimo desligado, a suspeita segura a auto-aprovação.
+    const convertida = { ...candidatas[0].oferta, linkAfiliado: "https://lmdee.link/abc123", conversao: "convertido" as const };
+    const r = avaliarAutoAprovacao(convertida, { ...auto10, precoMinAuto: 0 });
+    expect(r.aprova).toBe(false);
+    expect(r.motivos.join(" ")).toContain("preço muito baixo");
+  });
+
+  it("preço plausível da Lomadee não ganha suspeita de preço baixo", () => {
+    const candidatas = parseLomadeeProdutos({
+      data: [{
+        id: "ok1", name: "Air Fryer 5L Digital", isAvailable: true,
+        url: "https://loja.exemplo/air-fryer/p/1", organizationId: "org-1",
+        pricing: [{ originalPrice: 59990, currentPrice: 34990 }],
+      }],
+    });
+    expect(candidatas[0].oferta.suspeito).toBeUndefined();
+  });
+
+  it("livro/ebook/revista/curso não entram na fila automática e são contados", () => {
+    const base = {
+      isAvailable: true, organizationId: "org-1",
+      pricing: [{ originalPrice: 59990, currentPrice: 34990 }],
+    };
+    const resultado = parseLomadeeProdutosDetalhado({
+      data: [
+        { ...base, id: "1", name: "Tênis", category: "Livros", url: "https://loja.exemplo/livro/1" },
+        { ...base, id: "2", name: "E-book de Receitas Fit", url: "https://loja.exemplo/ebook/2" },
+        { ...base, id: "3", name: "Revista Moda Edição 10", url: "https://loja.exemplo/revista/3" },
+        { ...base, id: "4", name: "Curso de Maquiagem Completo", url: "https://loja.exemplo/curso/4" },
+        { ...base, id: "5", name: "Tênis de Corrida Masculino", category: "Moda", url: "https://loja.exemplo/tenis/5" },
+      ],
+    });
+    expect(resultado.bloqueadasForaNicho).toBe(4);
+    expect(resultado.candidatas).toHaveLength(1);
+    expect(resultado.candidatas[0].oferta.titulo).toBe("Tênis de Corrida Masculino");
+  });
+
+  it('palavra inteira sem acento: "curso" bloqueia, "recursos"/"concurso" não', () => {
+    expect(foraDeNichoLomadee(["Curso de Inglês"])).toBe(true);
+    expect(foraDeNichoLomadee(["Livro de Receitas"])).toBe(true);
+    expect(foraDeNichoLomadee(["Organizador de Recursos Domésticos"])).toBe(false);
+    expect(foraDeNichoLomadee(["Kit Concurso Público Aprovado"])).toBe(false);
+    expect(foraDeNichoLomadee(["Tênis de Corrida"])).toBe(false);
+  });
+
+  it("título com menos de 3 palavras segura; 3+ palavras com preço bom aprova", () => {
+    const generica = lomadee({ titulo: "Fone Bluetooth", precoAntigo: 300, precoNovo: 150 });
+    const r = avaliarAutoAprovacao(generica, auto10);
+    expect(r.aprova).toBe(false);
+    expect(r.motivos.join(" ")).toContain("título genérico");
+    const boa = lomadee({ titulo: "Fone Bluetooth Sem Fio", precoAntigo: 300, precoNovo: 150 });
+    expect(avaliarAutoAprovacao(boa, auto10).aprova).toBe(true);
   });
 });
