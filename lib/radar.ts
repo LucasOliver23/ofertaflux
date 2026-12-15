@@ -130,9 +130,14 @@ async function converterLomadee(candidatas: CandidataLomadee[], avisos: string[]
       }
       candidata.oferta.linkAfiliado = link;
       candidata.oferta.conversao = "convertido";
-      candidata.oferta.conversaoNota = candidata.loja
+      const notaLink = candidata.loja
         ? `Link de afiliado gerado pela Lomadee (loja ${candidata.loja}).`
         : "Link de afiliado gerado pela Lomadee.";
+      // Preserva o aviso de preço suspeito do parser: converter o link não
+      // torna o preço confiável.
+      candidata.oferta.conversaoNota = candidata.oferta.conversaoNota.includes("suspeito")
+        ? `${candidata.oferta.conversaoNota} ${notaLink}`
+        : notaLink;
       convertidas.push(candidata.oferta);
     } catch (e) {
       const status = e instanceof LomadeeErro ? e.status : 0;

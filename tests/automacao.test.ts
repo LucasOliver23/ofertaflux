@@ -314,3 +314,70 @@ describe("cron auth e agenda", () => {
     expect(termosDoRadar([grupo], { ...config.automacao, termosBusca: "air fryer, fone" })).toEqual(["air fryer", "fone"]);
   });
 });
+
+describe("Etapa 3.2: trava de preço/desconto suspeito", () => {
+  const lomadee = (parcial: Partial<Oferta> = {}) =>
+    oferta({
+      marketplace: "Lomadee",
+      linkOriginal: "https://loja.exemplo/air-fryer/p/1",
+      linkAfiliado: "https://lmdee.link/abc123",
+      conversao: "convertido",
+      ...parcial,
+    });
+
+  it("905,08 -> 6,28 (99% OFF) NÃO auto-aprova e fica na fila com motivo", () => {
+    const absurda = lomadee({ precoAntigo: 905.08, precoNovo: 6.28 });
+    const r = avaliarAutoAprovacao(absurda, { ...config.automacao, descontoMinAuto: 5 });
+    expect(r.aprova).toBe(false);
+    expect(r.motivos.join(" ")).toContain("desconto suspeito de 99%");
+    const reav = reavaliarFilaExistente([absurda], [grupo], {
+      ...config,
+      automacao: { ...config.automacao, descontoMinAuto: 5 },
+    });
+    expect(reav.aprovadas).toHaveLength(0);
+    expect(avisosMotivosFila(reav.motivos)).toContain(
+      "Fila: 1 oferta(s) com desconto suspeito acima de 70% — conferir preço.",
+    );
+  });
+
+  it("desconto de 50% continua auto-aprovando", () => {
+    const boa = lomadee({ precoAntigo: 500, precoNovo: 250 });
+    expect(avaliarAutoAprovacao(boa, config.automacao).aprova).toBe(true);
+  });
+
+  it("parser Lomadee descarta par absurdo e não inventa % OFF", () => {
+    const candidatas = parseLomadeeProdutos({
+      data: [{
+        id: "af1", name: "Fritadeira Air Fryer Itatiaia 8 Litros", isAvailable: true,
+        url: "https://loja.exemplo/air-fryer/p/1", organizationId: "org-1",
+        pricing: [{ originalPrice: 90508, currentPrice: 628 }],
+      }],
+    });
+    expect(candidatas).toHaveLength(1);
+    expect(candidatas[0].oferta.precoAntigo).toBeNull();
+    expect(candidatas[0].oferta.conversaoNota).toContain("suspeito");
+    // Sem preço antigo não auto-aprova por desconto fantasma.
+    const convertida = { ...candidatas[0].oferta, linkAfiliado: "https://lmdee.link/abc123", conversao: "convertido" as const };
+    expect(avaliarAutoAprovacao(convertida, { ...config.automacao, descontoMinAuto: 5 }).aprova).toBe(false);
+  });
+
+  it("parser prefere par coerente da mesma fonte a campo solto absurdo", () => {
+    const candidatas = parseLomadeeProdutos({
+      data: [{
+        id: "af2", name: "Air Fryer 5L", isAvailable: true,
+        url: "https://loja.exemplo/air-fryer/p/2", organizationId: "org-1",
+        pricing: [{ value: 628 }, { originalPrice: 50000, currentPrice: 25000 }],
+      }],
+    });
+    expect(candidatas[0].oferta.precoNovo).toBe(250);
+    expect(candidatas[0].oferta.precoAntigo).toBe(500);
+  });
+
+  it("suspeita vai para o fim da ordenação por desconto", () => {
+    const candidatas = [
+      { oferta: lomadee({ id: "suspeita", precoAntigo: 905.08, precoNovo: 6.28 }) },
+      { oferta: lomadee({ id: "boa", precoAntigo: 500, precoNovo: 250 }) },
+    ];
+    expect(ordenarPorDesconto(candidatas, (c) => c.oferta).map((c) => c.oferta.id)).toEqual(["boa", "suspeita"]);
+  });
+});

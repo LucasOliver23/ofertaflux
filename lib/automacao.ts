@@ -45,6 +45,18 @@ export interface ResultadoAuto {
   motivos: string[];
 }
 
+/**
+ * Teto de sanidade: desconto acima disso quase sempre é campo de preço errado
+ * (parcela, valor do desconto, centavos mal lidos — ex. real 2026-12-15:
+ * air fryer "de R$ 905,08 por R$ 6,28, 99% OFF"). Nunca auto-aprova; fica na
+ * fila para o dono conferir o preço na loja antes de enviar manualmente.
+ */
+export const DESCONTO_MAXIMO_CONFIAVEL = 70;
+
+export function descontoSuspeito(oferta: Pick<Oferta, "precoAntigo" | "precoNovo">): boolean {
+  return descontoPercentual(oferta.precoAntigo, oferta.precoNovo) > DESCONTO_MAXIMO_CONFIAVEL;
+}
+
 /** Auto-aprovação: só com link de afiliado válido e dentro das regras do dono. */
 export function avaliarAutoAprovacao(oferta: Oferta, automacao: AutomacaoConfig): ResultadoAuto {
   const motivos: string[] = [];
@@ -60,6 +72,9 @@ export function avaliarAutoAprovacao(oferta: Oferta, automacao: AutomacaoConfig)
     motivos.push(`marketplace ${oferta.marketplace} fora da auto-aprovação`);
   }
   const desc = descontoPercentual(oferta.precoAntigo, oferta.precoNovo);
+  if (desc > DESCONTO_MAXIMO_CONFIAVEL) {
+    motivos.push(`desconto suspeito de ${desc}% — conferir preço antes de enviar`);
+  }
   if (desc < automacao.descontoMinAuto) motivos.push(`desconto de ${desc}% abaixo do mínimo automático de ${automacao.descontoMinAuto}%`);
   if (automacao.precoMaxAuto !== null && oferta.precoNovo > automacao.precoMaxAuto) {
     motivos.push("preço acima do máximo automático");
@@ -98,8 +113,10 @@ export function ordenarPorDesconto<T>(itens: T[], ofertaDe: (item: T) => Oferta)
   return [...itens].sort((a, b) => {
     const oa = ofertaDe(a);
     const ob = ofertaDe(b);
-    const da = descontoPercentual(oa.precoAntigo, oa.precoNovo);
-    const db = descontoPercentual(ob.precoAntigo, ob.precoNovo);
+    // Desconto suspeito (>70%) vai para o fim: não gasta conversão nem
+    // agenda antes das ofertas confiáveis.
+    const da = descontoSuspeito(oa) ? -1 : descontoPercentual(oa.precoAntigo, oa.precoNovo);
+    const db = descontoSuspeito(ob) ? -1 : descontoPercentual(ob.precoAntigo, ob.precoNovo);
     if (db !== da) return db - da;
     return oa.precoNovo - ob.precoNovo;
   });
@@ -112,6 +129,7 @@ export interface ReavaliacaoFila {
 }
 
 export function motivoResumido(motivo: string, automacao: AutomacaoConfig): string {
+  if (motivo.startsWith("desconto suspeito")) return "com desconto suspeito acima de 70% — conferir preço";
   if (motivo.startsWith("desconto de")) return `abaixo do desconto mínimo de ${automacao.descontoMinAuto}%`;
   if (motivo.startsWith("sem link de afiliado")) return "sem link de afiliado válido";
   if (motivo.includes("fora da auto-aprovação")) return "marketplace fora da auto-aprovação";
@@ -296,7 +314,20 @@ function precoCentavos(valor: unknown): number | null {
   return Number.isInteger(n) ? Math.round(n) / 100 : Math.round(n * 100) / 100;
 }
 
-function precosLomadee(produto: any): { atual: number | null; antigo: number | null } {
+/**
+ * Preços Lomadee com trava de coerência.
+ *
+ * O payload traz pricing em vários lugares (pricing, options[].pricing,
+ * campos soltos) e nem todo campo é preço cheio: pode vir parcela, valor do
+ * desconto ou preço de outra variação. Misturar "atual" de uma fonte com
+ * "antigo" de outra já gerou "de R$ 905,08 por R$ 6,28 (99% OFF)" em produção.
+ * Regra: só aceita par (atual, antigo) da MESMA fonte e com desconto
+ * plausível (<=70%). Sem par coerente, usa o primeiro atual encontrado e
+ * descarta o antigo — sem preço antigo não há "% OFF" inventado e a oferta
+ * não auto-aprova por desconto fantasma. `suspeito` marca o descarte para a
+ * nota da oferta avisar o dono.
+ */
+function precosLomadee(produto: any): { atual: number | null; antigo: number | null; suspeito: boolean } {
   const fontes: any[] = [];
   const pricing = produto?.pricing ?? produto?.price ?? produto?.prices;
   if (Array.isArray(pricing)) fontes.push(...pricing);
@@ -310,19 +341,27 @@ function precosLomadee(produto: any): { atual: number | null; antigo: number | n
     }
   }
   fontes.push(produto);
-  let atual: number | null = null;
-  let antigo: number | null = null;
+
+  // value/amount ficam fora de propósito: costumam ser parcela/desconto.
+  const atualDe = (f: any) => precoCentavos(f?.currentPrice ?? f?.salePrice ?? f?.finalPrice ?? f?.price);
+  const antigoDe = (f: any) =>
+    precoCentavos(f?.originalPrice ?? f?.listPrice ?? f?.oldPrice ?? f?.regularPrice ?? f?.fromPrice);
+
+  let primeiroAtual: number | null = null;
+  let viuParSuspeito = false;
   for (const f of fontes) {
     if (!f || typeof f !== "object") continue;
-    if (atual === null) {
-      atual = precoCentavos(f.currentPrice ?? f.price ?? f.salePrice ?? f.finalPrice ?? f.value ?? f.amount);
+    const atual = atualDe(f);
+    const antigo = antigoDe(f);
+    if (atual !== null && primeiroAtual === null) primeiroAtual = atual;
+    if (atual !== null && antigo !== null && antigo > atual) {
+      if (descontoPercentual(antigo, atual) <= DESCONTO_MAXIMO_CONFIAVEL) {
+        return { atual, antigo, suspeito: false };
+      }
+      viuParSuspeito = true; // par da mesma fonte, mas desconto absurdo
     }
-    if (antigo === null) {
-      antigo = precoCentavos(f.originalPrice ?? f.listPrice ?? f.oldPrice ?? f.regularPrice ?? f.fromPrice);
-    }
-    if (atual !== null && antigo !== null) break;
   }
-  return { atual, antigo: antigo !== null && atual !== null && antigo > atual ? antigo : null };
+  return { atual: primeiroAtual, antigo: null, suspeito: viuParSuspeito };
 }
 
 function imagemLomadee(produto: any): string {
@@ -365,7 +404,7 @@ export function parseLomadeeProdutos(dados: unknown): CandidataLomadee[] {
     const titulo = texto(produto.name ?? produto.title).replace(/<[^>]*>/g, "").trim();
     const url = texto(produto.url ?? produto.link ?? produto.productUrl ?? produto.href);
     const organizationId = texto(produto.organizationId ?? produto.organization?.id ?? produto.storeId);
-    const { atual, antigo } = precosLomadee(produto);
+    const { atual, antigo, suspeito } = precosLomadee(produto);
     if (!titulo || !/^https:\/\//i.test(url) || !organizationId || atual === null) continue;
     const loja = nomeLojaLomadee(produto);
     const idProduto = texto(produto.id ?? produto.productId ?? produto.sku);
@@ -381,9 +420,11 @@ export function parseLomadeeProdutos(dados: unknown): CandidataLomadee[] {
         linkOriginal: url,
         linkAfiliado: "",
         conversao: "pendente",
-        conversaoNota: loja
-          ? `Produto da loja ${loja} via Lomadee; aguardando link curto de afiliado.`
-          : "Produto via Lomadee; aguardando link curto de afiliado.",
+        conversaoNota: suspeito
+          ? "Preço suspeito na Lomadee (desconto acima de 70% descartado) — conferir preço na loja antes de enviar."
+          : loja
+            ? `Produto da loja ${loja} via Lomadee; aguardando link curto de afiliado.`
+            : "Produto via Lomadee; aguardando link curto de afiliado.",
         imagem: imagemLomadee(produto),
       }),
     });

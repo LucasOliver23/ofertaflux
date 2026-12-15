@@ -1,4 +1,4 @@
-# OfertaFlux — Etapa 3.1: radar Lomadee automático 24h + reavaliação da fila
+# OfertaFlux — Etapa 3.2: radar Lomadee automático 24h + trava de preço suspeito
 
 Painel de ofertas de afiliado para grupos e canais, com **filtro por nicho por grupo**
 (sem nicho fixo), fila de aprovação, links/cupons, agenda de envios, comissões e,
@@ -29,6 +29,14 @@ link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
     na fila: nunca é enviada URL da loja sem rastreio. Candidatas são
     ordenadas por **maior desconto primeiro** antes do teto de conversões,
     para as melhores converterem/agendarem antes das fracas.
+  - **Trava de preço suspeito (Etapa 3.2)**: desconto calculado acima de
+    70% nunca auto-aprova (fica na fila com motivo "desconto suspeito —
+    conferir preço"), inclusive na reavaliação da fila. O parser Lomadee só
+    aceita par (preço atual, preço antigo) da mesma fonte de pricing e com
+    desconto plausível; par absurdo (ex.: de R$ 905,08 por R$ 6,28) tem o
+    preço antigo descartado e a oferta marcada como suspeita, sem "% OFF"
+    inventado. Ofertas já agendadas antes da trava não são desfeitas pelo
+    código: pause o despachante no cron-job.org se precisar segurar envios.
   - **Reavaliação da fila (Etapa 3.1)**: a cada rodada o radar reavalia
     também as ofertas que já estavam na fila com link válido contra as
     regras atuais — baixar o desconto mínimo (ex.: 20 → 10) ou ligar a
