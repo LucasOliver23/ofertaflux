@@ -7,11 +7,15 @@
 
 import {
   avaliarAutoAprovacao,
+  avisosMotivosFila,
   chaveDedupe,
   filtrarNovas,
+  motivoResumido,
+  ordenarPorDesconto,
   parseMercadoLivreBusca,
   parseShopeeProductOffer,
   planejarEnvios,
+  reavaliarFilaExistente,
   termosDoRadar,
   type CandidataLomadee,
 } from "./automacao";
@@ -42,6 +46,8 @@ export interface ResumoRadar {
   encontradas: number;
   novas: number;
   autoAprovadas: number;
+  /** Ofertas que já estavam na fila e foram aprovadas nesta rodada. */
+  reavaliadasAprovadas: number;
   enviosAgendados: number;
   pendentesConversao: number;
   avisos: string[];
@@ -174,24 +180,62 @@ export async function executarRadar(): Promise<ResumoRadar> {
     vistasLomadee.add(chave);
     return true;
   });
-  const novas = [...novasGerais, ...(await converterLomadee(novasLomadee, avisos))];
+  // Maior desconto primeiro: o teto de conversões Lomadee gasta nas melhores.
+  const novasLomadeeOrdenadas = ordenarPorDesconto(novasLomadee, (c) => c.oferta);
+  const novas = ordenarPorDesconto(
+    [...novasGerais, ...(await converterLomadee(novasLomadeeOrdenadas, avisos))],
+    (o) => o,
+  );
 
   let autoAprovadas = 0;
   let enviosAgendados = 0;
   const paraSalvar: Oferta[] = [];
+  const motivosFila: Record<string, number> = {};
+  const agora = new Date();
+
+  // Fila existente primeiro: mudar a regra (ex.: desconto 20 -> 10) ou ligar
+  // a auto-aprovação depois destrava quem já estava esperando.
+  const reavaliacao = reavaliarFilaExistente(existentes, grupos, config, agora);
+  for (const { oferta, envios } of reavaliacao.aprovadas) {
+    await salvarEnvios(envios);
+    enviosAgendados += envios.length;
+    autoAprovadas++;
+    paraSalvar.push(oferta);
+  }
+  for (const [motivo, total] of Object.entries(reavaliacao.motivos)) {
+    motivosFila[motivo] = (motivosFila[motivo] || 0) + total;
+  }
+  if (reavaliacao.aprovadas.length > 0) {
+    avisos.push(
+      `Fila existente reavaliada: ${reavaliacao.aprovadas.length} oferta(s) aprovada(s) e agendada(s) com as regras atuais.`,
+    );
+  }
+
+  let aprovadasNaRodada = reavaliacao.aprovadas.length;
   for (const oferta of novas) {
     const avaliacao = avaliarAutoAprovacao(oferta, automacao);
     if (avaliacao.aprova) {
-      const envios = planejarEnvios(oferta, grupos, config);
+      const inicio = new Date(agora.getTime() + aprovadasNaRodada * config.intervaloMinutos * 60000);
+      const envios = planejarEnvios(oferta, grupos, config, inicio);
       if (envios.length > 0) {
         oferta.status = "aprovada";
         await salvarEnvios(envios);
         enviosAgendados += envios.length;
         autoAprovadas++;
+        aprovadasNaRodada++;
+      } else {
+        motivosFila["sem grupo ativo compatível com destino"] =
+          (motivosFila["sem grupo ativo compatível com destino"] || 0) + 1;
+      }
+    } else {
+      for (const motivo of avaliacao.motivos) {
+        const resumido = motivoResumido(motivo, automacao);
+        motivosFila[resumido] = (motivosFila[resumido] || 0) + 1;
       }
     }
     paraSalvar.push(oferta);
   }
+  avisos.push(...avisosMotivosFila(motivosFila));
   if (paraSalvar.length > 0) await salvarOfertas(paraSalvar);
 
   const resumo: ResumoRadar = {
@@ -199,6 +243,7 @@ export async function executarRadar(): Promise<ResumoRadar> {
     encontradas: candidatas.length + candidatasLomadee.length,
     novas: novas.length,
     autoAprovadas,
+    reavaliadasAprovadas: reavaliacao.aprovadas.length,
     enviosAgendados,
     pendentesConversao: novas.filter((o) => !o.linkAfiliado).length,
     avisos,

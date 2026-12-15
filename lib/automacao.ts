@@ -89,6 +89,81 @@ export function planejarEnvios(oferta: Oferta, grupos: Grupo[], config: Configur
   }));
 }
 
+/**
+ * Ordena candidatas pelo maior desconto primeiro (sem preço antigo = 0%),
+ * desempate pelo menor preço. Usado antes do teto de conversões Lomadee
+ * para as melhores ofertas converterem/agendarem primeiro.
+ */
+export function ordenarPorDesconto<T>(itens: T[], ofertaDe: (item: T) => Oferta): T[] {
+  return [...itens].sort((a, b) => {
+    const oa = ofertaDe(a);
+    const ob = ofertaDe(b);
+    const da = descontoPercentual(oa.precoAntigo, oa.precoNovo);
+    const db = descontoPercentual(ob.precoAntigo, ob.precoNovo);
+    if (db !== da) return db - da;
+    return oa.precoNovo - ob.precoNovo;
+  });
+}
+
+export interface ReavaliacaoFila {
+  aprovadas: { oferta: Oferta; envios: Envio[] }[];
+  /** Contagem por motivo resumido das que continuam na fila. */
+  motivos: Record<string, number>;
+}
+
+export function motivoResumido(motivo: string, automacao: AutomacaoConfig): string {
+  if (motivo.startsWith("desconto de")) return `abaixo do desconto mínimo de ${automacao.descontoMinAuto}%`;
+  if (motivo.startsWith("sem link de afiliado")) return "sem link de afiliado válido";
+  if (motivo.includes("fora da auto-aprovação")) return "marketplace fora da auto-aprovação";
+  if (motivo.startsWith("preço acima")) return "acima do preço máximo automático";
+  return motivo;
+}
+
+/**
+ * Reavalia ofertas que JÁ estão na fila contra as regras atuais.
+ * Sem isso, baixar o desconto mínimo ou ligar a auto-aprovação depois
+ * nunca destravava a fila existente. Só status "fila" entra, então oferta
+ * já aprovada/agendada nunca gera envio duplicado. Envios são escalonados
+ * pelo intervalo da agenda para não disparar tudo no mesmo minuto.
+ */
+export function reavaliarFilaExistente(
+  ofertas: Oferta[],
+  grupos: Grupo[],
+  config: Configuracoes,
+  agora = new Date(),
+): ReavaliacaoFila {
+  const aprovadas: ReavaliacaoFila["aprovadas"] = [];
+  const motivos: Record<string, number> = {};
+  const vistos = new Set<string>();
+  const contar = (motivo: string) => {
+    motivos[motivo] = (motivos[motivo] || 0) + 1;
+  };
+  for (const oferta of ofertas) {
+    if (oferta.status !== "fila" || vistos.has(oferta.id)) continue;
+    vistos.add(oferta.id);
+    const avaliacao = avaliarAutoAprovacao(oferta, config.automacao);
+    if (!avaliacao.aprova) {
+      for (const motivo of avaliacao.motivos) contar(motivoResumido(motivo, config.automacao));
+      continue;
+    }
+    const inicio = new Date(agora.getTime() + aprovadas.length * config.intervaloMinutos * 60000);
+    const envios = planejarEnvios(oferta, grupos, config, inicio);
+    if (envios.length === 0) {
+      contar("sem grupo ativo compatível com destino");
+      continue;
+    }
+    aprovadas.push({ oferta: { ...oferta, status: "aprovada" }, envios });
+  }
+  return { aprovadas, motivos };
+}
+
+/** Avisos curtos com os motivos principais da fila, sem listar produto a produto. */
+export function avisosMotivosFila(motivos: Record<string, number>): string[] {
+  return Object.entries(motivos)
+    .sort((a, b) => b[1] - a[1])
+    .map(([motivo, total]) => `Fila: ${total} oferta(s) ${motivo}.`);
+}
+
 /** Termos de busca do radar por nicho (usados quando o dono não define termos próprios). */
 export const TERMOS_POR_NICHO: Partial<Record<Nicho, string[]>> = {
   Beleza: ["skincare", "perfume", "secador de cabelo"],

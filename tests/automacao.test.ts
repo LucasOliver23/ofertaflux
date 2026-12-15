@@ -1,13 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
   avaliarAutoAprovacao,
+  avisosMotivosFila,
   chaveDedupe,
   filtrarNovas,
+  ordenarPorDesconto,
   parseLomadeeProdutos,
   parseLomadeeShortener,
   parseMercadoLivreBusca,
   parseShopeeProductOffer,
   planejarEnvios,
+  reavaliarFilaExistente,
   segredoConfere,
   temLinkAfiliadoValido,
   termosDoRadar,
@@ -227,6 +230,67 @@ describe("Lomadee", () => {
     });
     expect(temLinkAfiliadoValido(semRastreio)).toBe(false);
     expect(avaliarAutoAprovacao(semRastreio, config.automacao).aprova).toBe(false);
+  });
+});
+
+describe("Etapa 3.1: reavaliação da fila e priorização", () => {
+  const lomadee = (parcial: Partial<Oferta> = {}) =>
+    oferta({
+      marketplace: "Lomadee",
+      linkOriginal: "https://www.magazineluiza.com.br/produto/p/1",
+      linkAfiliado: "https://lmdee.link/abc123",
+      conversao: "convertido",
+      precoAntigo: 400,
+      precoNovo: 340, // 15% de desconto
+      ...parcial,
+    });
+
+  it("baixar o desconto mínimo de 20 para 10 aprova quem já estava na fila", () => {
+    const naFila = lomadee();
+    expect(reavaliarFilaExistente([naFila], [grupo], config).aprovadas).toHaveLength(0);
+    const config10 = { ...config, automacao: { ...config.automacao, descontoMinAuto: 10 } };
+    const r = reavaliarFilaExistente([naFila], [grupo], config10, new Date("2026-12-15T12:00:00"));
+    expect(r.aprovadas).toHaveLength(1);
+    expect(r.aprovadas[0].oferta.status).toBe("aprovada");
+    expect(r.aprovadas[0].envios).toHaveLength(1);
+    expect(r.aprovadas[0].envios[0].destino).toBe("@achadinhosjuliana");
+  });
+
+  it("não duplica envio: aprovada/agendada e duplicata na lista ficam fora", () => {
+    const config10 = { ...config, automacao: { ...config.automacao, descontoMinAuto: 10 } };
+    const jaAprovada = lomadee({ status: "aprovada" });
+    expect(reavaliarFilaExistente([jaAprovada], [grupo], config10).aprovadas).toHaveLength(0);
+    const duplicada = lomadee();
+    expect(reavaliarFilaExistente([duplicada, duplicada], [grupo], config10).aprovadas).toHaveLength(1);
+  });
+
+  it("sem link de afiliado válido continua na fila com motivo resumido", () => {
+    const semLink = lomadee({ linkAfiliado: "", conversao: "pendente", precoAntigo: 500, precoNovo: 300 });
+    const r = reavaliarFilaExistente([semLink], [grupo], config);
+    expect(r.aprovadas).toHaveLength(0);
+    expect(avisosMotivosFila(r.motivos)).toContain("Fila: 1 oferta(s) sem link de afiliado válido.");
+  });
+
+  it("motivos da fila são resumidos com contagem, sem listar produto a produto", () => {
+    const fracas = [1, 2, 3].map((i) =>
+      lomadee({ id: `f${i}`, linkOriginal: `https://loja.exemplo/p/${i}`, precoAntigo: 400, precoNovo: 380 }),
+    );
+    const r = reavaliarFilaExistente(fracas, [grupo], config);
+    expect(r.aprovadas).toHaveLength(0);
+    expect(avisosMotivosFila(r.motivos)).toEqual([
+      "Fila: 3 oferta(s) abaixo do desconto mínimo de 20%.",
+    ]);
+  });
+
+  it("ordena candidatas por maior desconto, desempate menor preço, sem preço antigo por último", () => {
+    const candidatas = [
+      { oferta: lomadee({ id: "a", precoAntigo: 400, precoNovo: 340 }) }, // 15%
+      { oferta: lomadee({ id: "b", precoAntigo: 500, precoNovo: 250 }) }, // 50%
+      { oferta: lomadee({ id: "c", precoAntigo: null, precoNovo: 100 }) }, // 0%
+      { oferta: lomadee({ id: "d", precoAntigo: 200, precoNovo: 100 }) }, // 50%, mais barata
+    ];
+    const ordenadas = ordenarPorDesconto(candidatas, (c) => c.oferta).map((c) => c.oferta.id);
+    expect(ordenadas).toEqual(["d", "b", "a", "c"]);
   });
 });
 

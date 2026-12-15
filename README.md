@@ -1,4 +1,4 @@
-# OfertaFlux — Etapa 3: radar Lomadee automático 24h
+# OfertaFlux — Etapa 3.1: radar Lomadee automático 24h + reavaliação da fila
 
 Painel de ofertas de afiliado para grupos e canais, com **filtro por nicho por grupo**
 (sem nicho fixo), fila de aprovação, links/cupons, agenda de envios, comissões e,
@@ -26,7 +26,17 @@ link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
     Americanas, Casas Bahia…) e gera seu link curto de afiliado pelo encurtador
     oficial — conversão só depois do filtro/dedupe, no máximo 8 termos por
     rodada (limite de 10 req/min da API). Sem link curto, a oferta nem entra
-    na fila: nunca é enviada URL da loja sem rastreio.
+    na fila: nunca é enviada URL da loja sem rastreio. Candidatas são
+    ordenadas por **maior desconto primeiro** antes do teto de conversões,
+    para as melhores converterem/agendarem antes das fracas.
+  - **Reavaliação da fila (Etapa 3.1)**: a cada rodada o radar reavalia
+    também as ofertas que já estavam na fila com link válido contra as
+    regras atuais — baixar o desconto mínimo (ex.: 20 → 10) ou ligar a
+    auto-aprovação depois destrava a fila existente, sem duplicar envio de
+    quem já foi aprovada/agendada. O resumo conta `reavaliadasAprovadas` e
+    resume os motivos de quem continua na fila (ex.: "12 oferta(s) abaixo
+    do desconto mínimo de 10%"). Envios aprovados na mesma rodada são
+    escalonados pelo intervalo da agenda.
   - **Auto-aprovação configurável**: ligada/desligada, desconto mínimo, preço máximo e
     lojas permitidas — e **só para oferta com seu link de afiliado válido**.
   - **Despachante** (`/api/cron/despachar`): envia ao Telegram os envios vencidos,
