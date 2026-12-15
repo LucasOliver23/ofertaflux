@@ -29,7 +29,7 @@ import {
 
 const CHAVE = "ofertaflux-v1";
 type Tela = "inicio" | "fila" | "grupos" | "links" | "agenda" | "comissoes" | "automacao" | "regras";
-type Conexoes = { telegram: boolean; shopee: boolean; whatsapp: boolean; supabase?: boolean; cron?: boolean };
+type Conexoes = { telegram: boolean; shopee: boolean; lomadee?: boolean; whatsapp: boolean; supabase?: boolean; cron?: boolean };
 
 function id(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
@@ -229,7 +229,7 @@ function Inicio({ estado, fila, agendados, totalComissao, conexoes, irPara }: {
           <li>Dispare os vencidos na Agenda. Telegram envia de verdade quando o bot estiver configurado.</li>
         </ol>
         <p className="mt-3 text-sm">
-          Conexões no servidor: Telegram {conexoes?.telegram ? "✅" : "⚠️ não configurado"} · Shopee {conexoes?.shopee ? "✅" : "⚠️ não configurada"} · WhatsApp {conexoes?.whatsapp ? "✅" : "⚠️ não configurado"}
+          Conexões no servidor: Telegram {conexoes?.telegram ? "✅" : "⚠️ não configurado"} · Lomadee {conexoes?.lomadee ? "✅" : "⚠️ não configurada"} · Shopee {conexoes?.shopee ? "✅" : "⚠️ não configurada"} · WhatsApp {conexoes?.whatsapp ? "✅" : "⚠️ não configurado"}
         </p>
         <p className="mt-2 text-xs text-suave">Sem nuvem configurada, os dados ficam neste navegador. Na aba Automação você sincroniza grupos/config com o Supabase para o radar e o despacho 24h.</p>
       </Cartao>
@@ -602,7 +602,7 @@ function Links({ estado, atualizar, setAviso, conexoes }: Props) {
             <div key={m}><label>Seu ID de afiliado — {m}</label>
               <input value={config.idsAfiliado[m] || ""}
                 onChange={(e) => mudar({ idsAfiliado: { ...config.idsAfiliado, [m]: e.target.value } })}
-                placeholder={m === "Shopee" ? "Conversão automática pela Open API no servidor" : "Referência; cole o link convertido na oferta"} />
+                placeholder={m === "Shopee" || m === "Lomadee" ? "Conversão automática pela API oficial no servidor" : "Referência; cole o link convertido na oferta"} />
             </div>
           ))}
         </div>
@@ -612,6 +612,7 @@ function Links({ estado, atualizar, setAviso, conexoes }: Props) {
         <h2 className="mb-2 text-lg font-black">Como cada loja converte nesta etapa</h2>
         <ul className="list-disc space-y-1 pl-5 text-sm text-suave">
           <li><b className="text-texto">Amazon:</b> automática pela sua tag de associado.</li>
+          <li><b className="text-texto">Lomadee:</b> automática pela API oficial se LOMADEE_API_KEY estiver no servidor — agora: {conexoes?.lomadee ? "✅ configurada" : "⚠️ não configurada"}. O radar busca o produto e gera seu link curto de afiliado.</li>
           <li><b className="text-texto">Shopee:</b> automática pela Open API oficial se SHOPEE_APP_ID/SECRET estiverem no servidor — agora: {conexoes?.shopee ? "✅ configurada" : "⚠️ não configurada, cole o link manualmente"}.</li>
           <li><b className="text-texto">Mercado Livre:</b> o radar descobre ofertas, mas não existe API pública de afiliado para converter o link — cole seu meli.la (ele é reconhecido como já afiliado). Magalu/AliExpress: cole seu link; conversão automática pendente, sem inventar link.</li>
           <li>Cupom de outro afiliado ou de programa exclusivo: não reutilize sem conferir a regra da loja; prefira seu cupom nominal.</li>
@@ -826,6 +827,7 @@ function Regras({ estado, atualizar, setAviso, conexoes }: Props) {
             </Botao></div>
             <p className="mt-1 text-suave">Crie o bot no BotFather, coloque o token só na variável de ambiente e adicione o bot como admin do grupo/canal.</p>
           </li>
+          <li><b>Lomadee API:</b> {conexoes?.lomadee ? "✅ configurada" : "⚠️ falta LOMADEE_API_KEY no ambiente (chave em Lomadee > Credenciais de API)"}</li>
           <li><b>Shopee Open API:</b> {conexoes?.shopee ? "✅ configurada" : "⚠️ faltam SHOPEE_APP_ID e SHOPEE_APP_SECRET no ambiente"}</li>
           <li><b>Supabase (nuvem 24h):</b> {conexoes?.supabase ? "✅ configurado" : "⚠️ faltam SUPABASE_URL e SUPABASE_SERVICE_ROLE_KEY no ambiente"}</li>
           <li><b>Cron (radar/despacho):</b> {conexoes?.cron ? "✅ CRON_SECRET configurado" : "⚠️ falta CRON_SECRET no ambiente"}</li>
@@ -925,6 +927,7 @@ function Automacao({ estado, atualizar, setAviso, conexoes }: Props) {
   if (!conexoes?.telegram) faltas.push("TELEGRAM_BOT_TOKEN no servidor (sem ele o bot não posta)");
   if (!conexoes?.supabase) faltas.push("SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY e rodar supabase/schema.sql (sem nuvem não há 24h)");
   if (!conexoes?.cron) faltas.push("CRON_SECRET no servidor (protege radar/despacho)");
+  if (!conexoes?.lomadee) faltas.push("LOMADEE_API_KEY no servidor (crie a conta gratuita na Lomadee, gere a chave em Credenciais de API e cadastre na Vercel — é ela que alimenta o radar automático hoje)");
   if (!conexoes?.shopee) faltas.push("Shopee Open API liberada (hoje AppID/Senha em branco: Shopee não entra no radar automático)");
 
   return (
@@ -937,7 +940,7 @@ function Automacao({ estado, atualizar, setAviso, conexoes }: Props) {
           O despachante envia ao Telegram respeitando intervalo e pausa noturna.
         </p>
         <ul className="mt-3 space-y-1 text-sm">
-          <li>Telegram: {conexoes?.telegram ? "✅" : "⚠️ não configurado"} · Supabase: {conexoes?.supabase ? "✅" : "⚠️ não configurado"} · Cron: {conexoes?.cron ? "✅" : "⚠️ não configurado"} · Shopee API: {conexoes?.shopee ? "✅" : "⚠️ não configurada"}</li>
+          <li>Telegram: {conexoes?.telegram ? "✅" : "⚠️ não configurado"} · Supabase: {conexoes?.supabase ? "✅" : "⚠️ não configurado"} · Cron: {conexoes?.cron ? "✅" : "⚠️ não configurado"} · Lomadee: {conexoes?.lomadee ? "✅" : "⚠️ não configurada"} · Shopee API: {conexoes?.shopee ? "✅" : "⚠️ não configurada"}</li>
         </ul>
         {faltas.length > 0 && (
           <div className="mt-3 rounded-xl border border-amber-400/40 bg-amber-400/10 px-3 py-2 text-sm">
@@ -946,7 +949,9 @@ function Automacao({ estado, atualizar, setAviso, conexoes }: Props) {
           </div>
         )}
         <div className="mt-3 rounded-xl border border-borda bg-painel px-3 py-2 text-sm text-suave">
-          Limites reais: <b className="text-texto">Mercado Livre</b> o radar só descobre a oferta — sem API pública de afiliado,
+          Limites reais: <b className="text-texto">Lomadee</b> é a fonte automática de hoje — busca produto nas lojas
+          parceiras e gera seu link de afiliado pela API oficial; sem link curto, a oferta nem entra na fila.
+          <b className="text-texto"> Mercado Livre</b> o radar só descobre a oferta — sem API pública de afiliado,
           ela fica pendente até você colar seu meli.la, e nunca é enviada sem ele. <b className="text-texto">Amazon</b> não tem
           radar automático (sem fonte oficial de ofertas); conversão por tag segue manual. <b className="text-texto">Shopee</b> só
           entra automático depois que a Open API for liberada na sua conta.
@@ -988,6 +993,11 @@ function Automacao({ estado, atualizar, setAviso, conexoes }: Props) {
             <input type="checkbox" className="h-5 w-5" checked={auto.radarMercadoLivre}
               onChange={(e) => mudarAuto({ radarMercadoLivre: e.target.checked })} />
             Radar Mercado Livre (só descobre; conversão do link é manual)
+          </label>
+          <label className="flex items-center gap-2 text-sm font-bold">
+            <input type="checkbox" className="h-5 w-5" checked={auto.radarLomadee}
+              onChange={(e) => mudarAuto({ radarLomadee: e.target.checked })} />
+            Radar Lomadee (busca produto e já gera seu link de afiliado)
           </label>
         </div>
         <div className="mt-3"><label>Termos de busca próprios (separados por vírgula; vazio = termos dos nichos dos grupos)</label>

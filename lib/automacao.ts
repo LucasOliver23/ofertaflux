@@ -2,7 +2,7 @@
 // (Shopee productOfferV2 e busca pública do Mercado Livre) e autenticação
 // do cron. Sem rede aqui — quem chama as APIs é lib/radar.ts.
 
-import { classificarPorTitulo, descontoPercentual, ehLinkAfiliadoMercadoLivre, horariosDeEnvio, montarMensagem, rotear } from "./regras";
+import { classificarPorTitulo, descontoPercentual, ehLinkAfiliadoLomadee, ehLinkAfiliadoMercadoLivre, horariosDeEnvio, montarMensagem, rotear } from "./regras";
 import type { AutomacaoConfig, Configuracoes, Envio, Grupo, Nicho, Oferta } from "./types";
 
 /** Chave estável para não repetir a mesma oferta: marketplace + id/link normalizado. */
@@ -33,6 +33,10 @@ export function temLinkAfiliadoValido(oferta: Oferta): boolean {
   const link = oferta.linkAfiliado.trim();
   if (!link || !/^https?:\/\//i.test(link)) return false;
   if (oferta.marketplace === "Mercado Livre") return ehLinkAfiliadoMercadoLivre(link);
+  // Lomadee: só o link curto oficial conta. URL original da loja nunca é enviada.
+  if (oferta.marketplace === "Lomadee") {
+    return ehLinkAfiliadoLomadee(link) && (oferta.conversao === "convertido" || oferta.conversao === "manual");
+  }
   return oferta.conversao === "convertido" || oferta.conversao === "manual";
 }
 
@@ -197,6 +201,137 @@ export function parseMercadoLivreBusca(dados: unknown): Oferta[] {
     );
   }
   return ofertas;
+}
+
+/** Candidata Lomadee: oferta ainda sem link + organizationId para o encurtador. */
+export interface CandidataLomadee {
+  oferta: Oferta;
+  organizationId: string;
+  loja: string;
+}
+
+function texto(valor: unknown): string {
+  return typeof valor === "string" ? valor.trim() : valor != null ? String(valor).trim() : "";
+}
+
+/** Preço Lomadee vem em centavos (inteiro). Valor com casas decimais já é reais. */
+function precoCentavos(valor: unknown): number | null {
+  const n = numero(valor);
+  if (n === null || n <= 0) return null;
+  return Number.isInteger(n) ? Math.round(n) / 100 : Math.round(n * 100) / 100;
+}
+
+function precosLomadee(produto: any): { atual: number | null; antigo: number | null } {
+  const fontes: any[] = [];
+  const pricing = produto?.pricing ?? produto?.price ?? produto?.prices;
+  if (Array.isArray(pricing)) fontes.push(...pricing);
+  else if (pricing && typeof pricing === "object") fontes.push(pricing);
+  if (Array.isArray(produto?.options)) {
+    for (const op of produto.options) {
+      const p = op?.pricing ?? op?.price;
+      if (Array.isArray(p)) fontes.push(...p);
+      else if (p && typeof p === "object") fontes.push(p);
+      else if (op && typeof op === "object") fontes.push(op);
+    }
+  }
+  fontes.push(produto);
+  let atual: number | null = null;
+  let antigo: number | null = null;
+  for (const f of fontes) {
+    if (!f || typeof f !== "object") continue;
+    if (atual === null) {
+      atual = precoCentavos(f.currentPrice ?? f.price ?? f.salePrice ?? f.finalPrice ?? f.value ?? f.amount);
+    }
+    if (antigo === null) {
+      antigo = precoCentavos(f.originalPrice ?? f.listPrice ?? f.oldPrice ?? f.regularPrice ?? f.fromPrice);
+    }
+    if (atual !== null && antigo !== null) break;
+  }
+  return { atual, antigo: antigo !== null && atual !== null && antigo > atual ? antigo : null };
+}
+
+function imagemLomadee(produto: any): string {
+  const imagens = produto?.images ?? produto?.image ?? produto?.thumbnail;
+  const lista = Array.isArray(imagens) ? imagens : imagens ? [imagens] : [];
+  for (const img of lista) {
+    const url = typeof img === "string" ? img : texto(img?.url ?? img?.src ?? img?.href);
+    if (/^https:\/\//i.test(url)) return url;
+    if (/^http:\/\//i.test(url)) return url.replace(/^http:/i, "https:");
+  }
+  return "";
+}
+
+function nomeLojaLomadee(produto: any): string {
+  const candidatos = [
+    produto?.organizationName, produto?.organization?.name, produto?.storeName, produto?.store?.name,
+    produto?.brandName, Array.isArray(produto?.brands) ? produto.brands[0]?.name ?? produto.brands[0] : null,
+    produto?.brand?.name ?? produto?.brand,
+  ];
+  for (const c of candidatos) {
+    const nome = texto(c);
+    if (nome) return nome;
+  }
+  return "";
+}
+
+/**
+ * Parser defensivo do GET /affiliate/products da Lomadee.
+ * Só entra produto disponível, com título, URL https, organizationId e preço > 0.
+ * A oferta nasce SEM link de afiliado: quem converte é o encurtador oficial
+ * (POST /affiliate/shortener/url), chamado depois do filtro/dedupe no radar.
+ */
+export function parseLomadeeProdutos(dados: unknown): CandidataLomadee[] {
+  const lista = Array.isArray(dados) ? dados : (dados as any)?.data;
+  if (!Array.isArray(lista)) return [];
+  const candidatas: CandidataLomadee[] = [];
+  for (const produto of lista) {
+    if (!produto || typeof produto !== "object") continue;
+    if (produto.isAvailable === false || produto.available === false || produto.inStock === false) continue;
+    const titulo = texto(produto.name ?? produto.title).replace(/<[^>]*>/g, "").trim();
+    const url = texto(produto.url ?? produto.link ?? produto.productUrl ?? produto.href);
+    const organizationId = texto(produto.organizationId ?? produto.organization?.id ?? produto.storeId);
+    const { atual, antigo } = precosLomadee(produto);
+    if (!titulo || !/^https:\/\//i.test(url) || !organizationId || atual === null) continue;
+    const loja = nomeLojaLomadee(produto);
+    const idProduto = texto(produto.id ?? produto.productId ?? produto.sku);
+    candidatas.push({
+      organizationId,
+      loja,
+      oferta: novaOferta({
+        id: idProduto ? `lomadee-${idProduto}` : undefined,
+        titulo,
+        marketplace: "Lomadee",
+        precoNovo: atual,
+        precoAntigo: antigo,
+        linkOriginal: url,
+        linkAfiliado: "",
+        conversao: "pendente",
+        conversaoNota: loja
+          ? `Produto da loja ${loja} via Lomadee; aguardando link curto de afiliado.`
+          : "Produto via Lomadee; aguardando link curto de afiliado.",
+        imagem: imagemLomadee(produto),
+      }),
+    });
+  }
+  return candidatas;
+}
+
+/**
+ * Parser do POST /affiliate/shortener/url: array de canais com shortUrls.
+ * Devolve o primeiro link curto https válido, ou null (nunca inventa link).
+ */
+export function parseLomadeeShortener(dados: unknown): string | null {
+  const canais = Array.isArray(dados) ? dados : (dados as any)?.data;
+  if (!Array.isArray(canais)) return null;
+  for (const canal of canais) {
+    const urls = canal?.shortUrls ?? canal?.shortUrl ?? canal?.urls;
+    const lista = Array.isArray(urls) ? urls : urls ? [urls] : [];
+    for (const item of lista) {
+      const url = typeof item === "string" ? item.trim() : texto(item?.url ?? item?.shortUrl ?? item?.href);
+      if (/^https:\/\//i.test(url)) return url;
+    }
+  }
+  return null;
 }
 
 /** Autenticação do cron/sincronização: Authorization Bearer ou x-cron-secret. */

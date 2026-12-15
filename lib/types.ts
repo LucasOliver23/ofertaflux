@@ -21,6 +21,7 @@ export const MARKETPLACES = [
   "Shopee",
   "Mercado Livre",
   "Magalu",
+  "Lomadee",
   "AliExpress",
   "Shein",
   "Natura",
@@ -104,6 +105,7 @@ export interface AutomacaoConfig {
   marketplacesAuto: Marketplace[]; // vazio = todos com link de afiliado válido
   radarShopee: boolean;
   radarMercadoLivre: boolean;
+  radarLomadee: boolean;
   /** Termos extras de busca, separados por vírgula. Vazio = termos por nicho. */
   termosBusca: string;
 }
@@ -125,6 +127,7 @@ export const AUTOMACAO_PADRAO: AutomacaoConfig = {
   marketplacesAuto: [],
   radarShopee: true,
   radarMercadoLivre: true,
+  radarLomadee: true,
   termosBusca: "",
 };
 

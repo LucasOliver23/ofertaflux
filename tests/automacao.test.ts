@@ -3,6 +3,8 @@ import {
   avaliarAutoAprovacao,
   chaveDedupe,
   filtrarNovas,
+  parseLomadeeProdutos,
+  parseLomadeeShortener,
   parseMercadoLivreBusca,
   parseShopeeProductOffer,
   planejarEnvios,
@@ -10,7 +12,7 @@ import {
   temLinkAfiliadoValido,
   termosDoRadar,
 } from "../lib/automacao";
-import { detectarMarketplace, ehLinkAfiliadoMercadoLivre } from "../lib/regras";
+import { detectarMarketplace, ehLinkAfiliadoLomadee, ehLinkAfiliadoMercadoLivre } from "../lib/regras";
 import { AUTOMACAO_PADRAO, type Configuracoes, type Grupo, type Oferta } from "../lib/types";
 
 function oferta(parcial: Partial<Oferta> = {}): Oferta {
@@ -122,6 +124,109 @@ describe("parsers do radar", () => {
   it("resposta vazia/estranha não quebra", () => {
     expect(parseShopeeProductOffer(null)).toEqual([]);
     expect(parseMercadoLivreBusca({})).toEqual([]);
+  });
+});
+
+describe("Lomadee", () => {
+  const produto = {
+    id: "abc-123", organizationId: "org-magalu", isAvailable: true,
+    name: "Air Fryer 5L Digital", url: "https://www.magazineluiza.com.br/air-fryer/p/123",
+    images: [{ url: "https://img.exemplo/fryer.jpg" }],
+    brands: [{ name: "Magalu" }],
+    pricing: { originalPrice: 59990, price: 34990 },
+  };
+
+  it("produto vira candidata com preço em centavos convertido e sem link ainda", () => {
+    const candidatas = parseLomadeeProdutos({ data: [produto] });
+    expect(candidatas).toHaveLength(1);
+    expect(candidatas[0].organizationId).toBe("org-magalu");
+    expect(candidatas[0].loja).toBe("Magalu");
+    expect(candidatas[0].oferta.marketplace).toBe("Lomadee");
+    expect(candidatas[0].oferta.precoNovo).toBe(349.9);
+    expect(candidatas[0].oferta.precoAntigo).toBe(599.9);
+    expect(candidatas[0].oferta.linkAfiliado).toBe("");
+    expect(candidatas[0].oferta.conversao).toBe("pendente");
+    expect(temLinkAfiliadoValido(candidatas[0].oferta)).toBe(false);
+  });
+
+  it("aceita variantes de campo: title/link, pricing em array, imagem string", () => {
+    const candidatas = parseLomadeeProdutos({
+      data: [{
+        id: 42, organizationId: "org-kabum", isAvailable: true,
+        title: "Fone Bluetooth X", link: "https://www.kabum.com.br/produto/42",
+        images: ["http://img.exemplo/fone.jpg"],
+        pricing: [{ listPrice: 29900, currentPrice: 14900 }],
+      }],
+    });
+    expect(candidatas).toHaveLength(1);
+    expect(candidatas[0].oferta.titulo).toBe("Fone Bluetooth X");
+    expect(candidatas[0].oferta.precoNovo).toBe(149);
+    expect(candidatas[0].oferta.precoAntigo).toBe(299);
+    expect(candidatas[0].oferta.imagem).toBe("https://img.exemplo/fone.jpg");
+  });
+
+  it("descarta indisponível, sem preço, sem organizationId e URL não-https", () => {
+    const candidatas = parseLomadeeProdutos({
+      data: [
+        { ...produto, id: "1", isAvailable: false },
+        { ...produto, id: "2", pricing: { price: 0 } },
+        { ...produto, id: "3", pricing: {} },
+        { ...produto, id: "4", organizationId: "" },
+        { ...produto, id: "5", url: "http://loja.exemplo/produto" },
+        { ...produto, id: "6", name: "" },
+      ],
+    });
+    expect(candidatas).toEqual([]);
+    expect(parseLomadeeProdutos(null)).toEqual([]);
+    expect(parseLomadeeProdutos({})).toEqual([]);
+  });
+
+  it("preço antigo só entra se maior que o atual", () => {
+    const candidatas = parseLomadeeProdutos({
+      data: [{ ...produto, pricing: { originalPrice: 30000, price: 34990 } }],
+    });
+    expect(candidatas[0].oferta.precoAntigo).toBeNull();
+  });
+
+  it("shortener devolve o primeiro shortUrl https do array de canais", () => {
+    const dados = [
+      { id: "canal-1", name: "Telegram", availableChannel: true, shortUrls: ["https://lmdee.link/abc123"] },
+      { id: "canal-2", name: "Site", availableChannel: true, shortUrls: ["https://lmdee.link/xyz789"] },
+    ];
+    expect(parseLomadeeShortener(dados)).toBe("https://lmdee.link/abc123");
+  });
+
+  it("shortener sem shortUrls devolve null (nunca inventa link)", () => {
+    expect(parseLomadeeShortener([{ id: "c1", shortUrls: [], message: "canal indisponível" }])).toBeNull();
+    expect(parseLomadeeShortener([])).toBeNull();
+    expect(parseLomadeeShortener(null)).toBeNull();
+    expect(parseLomadeeShortener({ data: [{ shortUrls: ["http://lmdee.link/inseguro"] }] })).toBeNull();
+  });
+
+  it("link curto Lomadee é válido para auto-aprovar; URL da loja nunca", () => {
+    expect(ehLinkAfiliadoLomadee("https://lmdee.link/abc123")).toBe(true);
+    expect(ehLinkAfiliadoLomadee("https://compre.vc/abc123")).toBe(true);
+    expect(ehLinkAfiliadoLomadee("https://oferta.vc/abc123")).toBe(true);
+    expect(ehLinkAfiliadoLomadee("https://www.magazineluiza.com.br/air-fryer/p/123")).toBe(false);
+    expect(detectarMarketplace("https://lmdee.link/abc123")).toBe("Lomadee");
+
+    const convertida = oferta({
+      marketplace: "Lomadee",
+      linkOriginal: "https://www.magazineluiza.com.br/air-fryer/p/123",
+      linkAfiliado: "https://lmdee.link/abc123",
+      conversao: "convertido",
+    });
+    expect(temLinkAfiliadoValido(convertida)).toBe(true);
+    expect(avaliarAutoAprovacao(convertida, config.automacao).aprova).toBe(true);
+
+    const semRastreio = oferta({
+      marketplace: "Lomadee",
+      linkOriginal: "https://www.magazineluiza.com.br/air-fryer/p/123",
+      linkAfiliado: "https://www.magazineluiza.com.br/air-fryer/p/123",
+      conversao: "convertido",
+    });
+    expect(temLinkAfiliadoValido(semRastreio)).toBe(false);
+    expect(avaliarAutoAprovacao(semRastreio, config.automacao).aprova).toBe(false);
   });
 });
 

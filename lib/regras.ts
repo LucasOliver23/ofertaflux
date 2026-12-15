@@ -117,11 +117,24 @@ export function ehLinkAfiliadoMercadoLivre(link: string): boolean {
   return /(^|\/\/|\.)meli\.la\//.test(l) || /mercadolivre\.com(\.br)?\/sec\//.test(l) || /mercadolibre\.com\/sec\//.test(l);
 }
 
+/** Link curto de afiliado gerado pelo encurtador oficial da Lomadee. */
+export function ehLinkAfiliadoLomadee(link: string): boolean {
+  try {
+    const host = new URL(link.trim()).hostname.toLowerCase();
+    return host === "lmdee.link" || host.endsWith(".lmdee.link") ||
+      host === "compre.vc" || host.endsWith(".compre.vc") ||
+      host === "oferta.vc" || host.endsWith(".oferta.vc");
+  } catch {
+    return false;
+  }
+}
+
 export function detectarMarketplace(link: string): Marketplace | null {
   const l = link.toLowerCase();
   if (l.includes("amazon.")) return "Amazon";
   if (l.includes("shopee.")) return "Shopee";
   if (l.includes("mercadolivre.") || l.includes("mercadolibre.") || ehLinkAfiliadoMercadoLivre(l)) return "Mercado Livre";
+  if (ehLinkAfiliadoLomadee(l) || l.includes("lomadee.")) return "Lomadee";
   if (l.includes("magazineluiza.") || l.includes("magalu.")) return "Magalu";
   if (l.includes("aliexpress.")) return "AliExpress";
   if (l.includes("shein.")) return "Shein";

@@ -1,6 +1,7 @@
 // Motor 24h do OfertaFlux: radar de ofertas + despachante de envios.
 // Roda no servidor (cron), lê grupos/config do Supabase e nunca envia
-// oferta sem link de afiliado válido. Mercado Livre entra só como
+// oferta sem link de afiliado válido. Lomadee busca produto e gera o link
+// curto de afiliado pela API oficial; Mercado Livre entra só como
 // descoberta (pendente de conversão manual); Shopee entra já com
 // offerLink de afiliado quando a Open API estiver liberada.
 
@@ -12,6 +13,7 @@ import {
   parseShopeeProductOffer,
   planejarEnvios,
   termosDoRadar,
+  type CandidataLomadee,
 } from "./automacao";
 import {
   carregarConfig,
@@ -23,6 +25,13 @@ import {
   salvarEnvios,
   salvarOfertas,
 } from "./nuvem";
+import {
+  avisoLomadee,
+  buscarProdutosLomadee,
+  encurtarLomadee,
+  LomadeeErro,
+  lomadeeConfigurada,
+} from "./lomadee";
 import { rotear } from "./regras";
 import { queryProductOffer, shopeeConfigurada, shopeeGraphql } from "./shopee";
 import { enviarTelegram } from "./telegram";
@@ -75,6 +84,65 @@ async function buscarMercadoLivre(termos: string[], avisos: string[]): Promise<O
   return ofertas;
 }
 
+/** Limites da Lomadee: products aceita 10 req/min por chave. */
+const MAX_TERMOS_LOMADEE = 8;
+const MAX_CONVERSOES_LOMADEE = 20;
+
+async function buscarLomadee(termos: string[], avisos: string[]): Promise<CandidataLomadee[]> {
+  if (!lomadeeConfigurada()) {
+    avisos.push("Lomadee fora do radar: falta LOMADEE_API_KEY no servidor (crie a chave em Lomadee > Credenciais de API e cadastre na Vercel).");
+    return [];
+  }
+  const candidatas: CandidataLomadee[] = [];
+  for (const termo of termos.slice(0, MAX_TERMOS_LOMADEE)) {
+    try {
+      candidatas.push(...(await buscarProdutosLomadee(termo, 10)));
+    } catch (e) {
+      const status = e instanceof LomadeeErro ? e.status : 0;
+      avisos.push(`Lomadee "${termo}": ${e instanceof Error ? e.message : avisoLomadee(status)}`);
+      // Chave inválida/sem escopo/limite: insistir nos outros termos só piora.
+      if (status === 401 || status === 403 || status === 429) break;
+    }
+  }
+  return candidatas;
+}
+
+/**
+ * Converte candidatas Lomadee já filtradas (relevantes + novas) pelo
+ * encurtador oficial. Sem shortUrl, a oferta NÃO entra na fila — assim a
+ * próxima rodada tenta de novo em vez de travar no dedupe sem link.
+ */
+async function converterLomadee(candidatas: CandidataLomadee[], avisos: string[]): Promise<Oferta[]> {
+  const convertidas: Oferta[] = [];
+  let semLink = 0;
+  for (const candidata of candidatas.slice(0, MAX_CONVERSOES_LOMADEE)) {
+    try {
+      const link = await encurtarLomadee(candidata.organizationId, candidata.oferta.linkOriginal);
+      if (!link) {
+        semLink++;
+        continue;
+      }
+      candidata.oferta.linkAfiliado = link;
+      candidata.oferta.conversao = "convertido";
+      candidata.oferta.conversaoNota = candidata.loja
+        ? `Link de afiliado gerado pela Lomadee (loja ${candidata.loja}).`
+        : "Link de afiliado gerado pela Lomadee.";
+      convertidas.push(candidata.oferta);
+    } catch (e) {
+      const status = e instanceof LomadeeErro ? e.status : 0;
+      avisos.push(`Lomadee encurtador: ${e instanceof Error ? e.message : avisoLomadee(status)}`);
+      if (status === 401 || status === 403 || status === 429) break;
+    }
+  }
+  if (semLink > 0) {
+    avisos.push(`Lomadee: ${semLink} oferta(s) sem link curto de afiliado ficaram fora da fila (nunca envio link sem rastreio).`);
+  }
+  if (candidatas.length > MAX_CONVERSOES_LOMADEE) {
+    avisos.push(`Lomadee: ${candidatas.length - MAX_CONVERSOES_LOMADEE} oferta(s) esperam a próxima rodada (limite de conversões por rodada).`);
+  }
+  return convertidas;
+}
+
 export async function executarRadar(): Promise<ResumoRadar> {
   const [grupos, config, existentes] = await Promise.all([carregarGrupos(), carregarConfig(), carregarOfertas()]);
   const automacao = config.automacao;
@@ -87,12 +155,26 @@ export async function executarRadar(): Promise<ResumoRadar> {
   const candidatas: Oferta[] = [];
   if (automacao.radarShopee) candidatas.push(...(await buscarShopee(termos, avisos)));
   if (automacao.radarMercadoLivre) candidatas.push(...(await buscarMercadoLivre(termos, avisos)));
+  const candidatasLomadee = automacao.radarLomadee ? await buscarLomadee(termos, avisos) : [];
   avisos.push("Amazon: sem radar automático (sem fonte oficial de ofertas); conversão por tag continua manual na fila.");
 
   // Só entra o que passa no filtro de pelo menos um grupo ativo.
   const relevantes = candidatas.filter((o) => rotear(o, grupos).destinos.length > 0);
   const chaves = new Set(existentes.map(chaveDedupe));
-  const novas = filtrarNovas(relevantes, chaves);
+  const novasGerais = filtrarNovas(relevantes, chaves);
+
+  // Lomadee: filtro + dedupe ANTES do encurtador, para não gastar conversão
+  // com repetido ou fora do filtro. Só relevante nova vira link de afiliado.
+  const relevantesLomadee = candidatasLomadee.filter((c) => rotear(c.oferta, grupos).destinos.length > 0);
+  const chavesComGerais = new Set([...chaves, ...novasGerais.map(chaveDedupe)]);
+  const vistasLomadee = new Set(chavesComGerais);
+  const novasLomadee = relevantesLomadee.filter((c) => {
+    const chave = chaveDedupe(c.oferta);
+    if (vistasLomadee.has(chave)) return false;
+    vistasLomadee.add(chave);
+    return true;
+  });
+  const novas = [...novasGerais, ...(await converterLomadee(novasLomadee, avisos))];
 
   let autoAprovadas = 0;
   let enviosAgendados = 0;
@@ -114,7 +196,7 @@ export async function executarRadar(): Promise<ResumoRadar> {
 
   const resumo: ResumoRadar = {
     termos,
-    encontradas: candidatas.length,
+    encontradas: candidatas.length + candidatasLomadee.length,
     novas: novas.length,
     autoAprovadas,
     enviosAgendados,

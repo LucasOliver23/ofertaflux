@@ -1,8 +1,9 @@
-# OfertaFlux — Etapa 2 automática 24h
+# OfertaFlux — Etapa 3: radar Lomadee automático 24h
 
 Painel de ofertas de afiliado para grupos e canais, com **filtro por nicho por grupo**
 (sem nicho fixo), fila de aprovação, links/cupons, agenda de envios, comissões e,
-a partir da Etapa 2, **radar + despacho automáticos na nuvem**. Você divulga com seu
+a partir da Etapa 2, **radar + despacho automáticos na nuvem** e, na Etapa 3,
+**radar Lomadee** buscando produto e gerando seu link de afiliado sozinho. Você divulga com seu
 link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
 
 ## O que é real
@@ -12,7 +13,8 @@ link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
 - **Fila de ofertas**: cadastro manual colando o link; `meli.la` e
   `mercadolivre.com/sec/` são reconhecidos como seu link de afiliado do Mercado Livre;
   classificação por palavra-chave; roteamento para os grupos com o motivo de cada bloqueio.
-- **Conversão de link**: Amazon aplica sua tag de associado; Shopee converte pela
+- **Conversão de link**: Lomadee gera seu link curto oficial pela API
+  (`LOMADEE_API_KEY`); Amazon aplica sua tag de associado; Shopee converte pela
   Open API oficial se as credenciais existirem; Mercado Livre/Magalu/AliExpress aceitam
   seu link colado. Nenhum link é inventado.
 - **Telegram envia de verdade** com `TELEGRAM_BOT_TOKEN` do ambiente (primeiro envio
@@ -20,6 +22,11 @@ link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
 - **Automação 24h** (aba Automação):
   - **Radar** (`/api/cron/radar`): procura ofertas pelos nichos/termos dos grupos,
     enfileira sem repetir (dedupe) e só entra o que passa no filtro de algum grupo.
+    Na **Lomadee** ele busca o produto nas lojas parceiras (Magalu, KaBuM!,
+    Americanas, Casas Bahia…) e gera seu link curto de afiliado pelo encurtador
+    oficial — conversão só depois do filtro/dedupe, no máximo 8 termos por
+    rodada (limite de 10 req/min da API). Sem link curto, a oferta nem entra
+    na fila: nunca é enviada URL da loja sem rastreio.
   - **Auto-aprovação configurável**: ligada/desligada, desconto mínimo, preço máximo e
     lojas permitidas — e **só para oferta com seu link de afiliado válido**.
   - **Despachante** (`/api/cron/despachar`): envia ao Telegram os envios vencidos,
@@ -32,6 +39,11 @@ link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
 
 ## Limites reais (importante)
 
+- **Lomadee precisa da sua chave** (`LOMADEE_API_KEY`). Cadastro gratuito em
+  lomadee.com.br; a chave é criada em **Credenciais de API** no menu da conta,
+  com os escopos `products:read` + `shortener:write` + `brands:read` +
+  `channels:read`. Ela aparece uma única vez: cole direto na Vercel
+  (Production) e faça redeploy. Nunca mande a chave no chat.
 - **Shopee só entra no radar depois que a Open API for liberada** na sua conta de
   afiliado (hoje AppID/Senha aparecem em branco). Quando liberar, cadastre
   `SHOPEE_APP_ID`/`SHOPEE_APP_SECRET` e o radar passa a trazer oferta já com seu
@@ -63,6 +75,7 @@ link de afiliado, a pessoa compra na loja e a comissão é sua — sem estoque.
    - `CRON_SECRET` — uma senha longa inventada por você
    - `SUPABASE_URL` — Project URL do Supabase
    - `SUPABASE_SERVICE_ROLE_KEY` — chave service_role do Supabase
+   - `LOMADEE_API_KEY` — chave da Lomadee (escopos acima)
    - `SHOPEE_APP_ID` / `SHOPEE_APP_SECRET` — só quando a Shopee liberar
    Depois faça **Redeploy**.
 4. Abra o site publicado, aba **Automação**: confira os ✅, ajuste as regras de
@@ -90,6 +103,7 @@ Abra http://localhost:3000
 | `TELEGRAM_BOT_TOKEN` | Token do bot criado no BotFather |
 | `CRON_SECRET` | Protege radar/despacho/sincronização |
 | `SUPABASE_URL` / `SUPABASE_SERVICE_ROLE_KEY` | Nuvem 24h (grupos, ofertas, envios) |
+| `LOMADEE_API_KEY` | API Lomadee: radar de produtos + link curto de afiliado |
 | `SHOPEE_APP_ID` / `SHOPEE_APP_SECRET` | Open API Shopee (após liberação) |
 | `EVOLUTION_API_URL` / `EVOLUTION_API_KEY` / `EVOLUTION_INSTANCE` | WhatsApp via Evolution API (opcional) |
 
@@ -102,7 +116,8 @@ npm run build
 ```
 
 Cobrem filtro por nicho, roteamento, Amazon, meli.la, dedupe, auto-aprovação
-(inclusive Mercado Livre pendente nunca enviando), parsers do radar Shopee/ML,
+(inclusive Mercado Livre pendente nunca enviando), parsers do radar
+Shopee/ML/Lomadee (centavos, variantes de campo, shortener sem link),
 autenticação do cron e agenda.
 
 ## Estrutura
@@ -110,6 +125,7 @@ autenticação do cron e agenda.
 - `app/page.tsx` — painel (Início, Fila, Grupos, Links, Agenda, Comissões, Automação, Regras)
 - `lib/regras.ts` — classificação, filtro, roteamento, mensagem, agenda
 - `lib/automacao.ts` — dedupe, auto-aprovação, parsers do radar, cron auth
+- `lib/lomadee.ts` — cliente da API oficial Lomadee (produtos + encurtador)
 - `lib/radar.ts` — motor radar + despachante
 - `lib/nuvem.ts` / `lib/supabase.ts` — persistência Supabase via REST
 - `app/api/cron/` — rotas protegidas do radar e do despacho

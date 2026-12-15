@@ -48,3 +48,8 @@ alter table public.ofertas enable row level security;
 alter table public.envios enable row level security;
 alter table public.config_automacao enable row level security;
 alter table public.execucoes enable row level security;
+
+-- Sem estes grants o PostgREST recusa até a service_role
+-- ("permission denied for table ..."). Só service_role recebe acesso.
+grant all on public.grupos, public.ofertas, public.envios,
+  public.config_automacao, public.execucoes to service_role;
